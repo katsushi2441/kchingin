@@ -297,6 +297,42 @@ function xshare(string $text, string $path): string {
     return '<p><a class="xshare" href="https://x.com/intent/post?' . h($q) . '" target="_blank" rel="noopener">𝕏 このページをXで共有</a></p>';
 }
 
+/** 時給の一覧から、最低賃金を下回る人・人件費の増加・業務改善助成金の目安（画面の JS run() と同じ式。kchingin_mcp.php が使う）。
+ *  $wages は [['label'=>..,'w'=>時給], ...]、$hours は1人あたり月の労働時間、$small は30人未満、$invest は設備・システムの費用（税抜）、$toku は特例事業者 */
+function chingin_calc(string $c, array $wages, float $hours, bool $small, float $invest, bool $toku): array {
+    $P = pref($c); $M = $P['new'];
+    $ws = array_values(array_filter($wages, fn($x) => $x['w'] >= 300 && $x['w'] <= 10000));
+    if (!$ws) { throw new InvalidArgumentException('時給を1人ずつ入れてください（300〜10,000円の数字）'); }
+    $below = array_values(array_filter($ws, fn($x) => $x['w'] < $M));
+    $mon = array_sum(array_map(fn($x) => $M - $x['w'], $below)) * $hours;
+    $L = min(array_column($ws, 'w'));
+    $out = ['pref' => $P['name'], 'minimum_wage' => $M, 'previous' => $P['old'], 'effective' => $P['eff'], 'in_effect' => $P['in_effect'],
+        'below' => array_map(fn($x) => ['label' => $x['label'], 'wage' => $x['w'], 'short' => $M - $x['w'], 'monthly_increase' => (int)round(($M - $x['w']) * $hours)], $below),
+        'employees' => count($ws), 'monthly_increase' => (int)round($mon), 'yearly_increase' => (int)round($mon * 12), 'hours_per_month' => $hours];
+    if (!$P['open']) {
+        $out['josei'] = ['status' => '締切', 'deadline' => $P['deadline'], 'note' => $P['name'] . 'の' . FY . 'の申請期間は ' . jd($P['deadline']) . ' までで終わった（発効日の前日と11月30日の早い方まで）。賃上げも設備の導入も交付決定の後でないと対象にならないので、次の年度の受付が始まったら計画を立ててから申請する。'];
+    } elseif ($L >= $M) {
+        $out['josei'] = ['status' => '対象外', 'note' => 'いちばん低い時給（' . $L . '円）が新しい最低賃金以上。' . FY . 'の業務改善助成金は事業場内最低賃金が地域別最低賃金未満の事業場が対象。'];
+    } else {
+        $rate = $L < JOSEI_RATE_LINE ? 0.8 : 0.75; $courses = [];
+        foreach ([50, 70, 90] as $cs) {
+            $F = max($L + $cs, $M);
+            $n = count(array_filter($ws, fn($x) => $F - $x['w'] >= $cs));
+            $b = ($n >= 10 && $toku) ? '10' : ($n >= 8 ? '8' : ($n >= 6 ? '6' : ($n >= 4 ? '4' : ($n >= 2 ? '2' : '1'))));
+            $cap = JOSEI_CAP[$cs][$b][$small ? 1 : 0]; $sub = min($invest * $rate, $cap);
+            $courses[] = ['course' => $cs . '円コース', 'raised_lowest_wage' => $F, 'counted_employees' => $n, 'cap' => $cap, 'subsidy_estimate' => (int)round($sub),
+                'self_pay' => (int)round($invest - $sub), 'yearly_labor_cost_increase' => (int)round(array_sum(array_map(fn($x) => max(0, $F - $x['w']), $ws)) * $hours * 12)];
+        }
+        $out['josei'] = ['status' => '申請できる', 'deadline' => $P['deadline'], 'days_left' => $P['left'], 'rate' => $rate === 0.8 ? '4/5' : '3/4', 'invest' => $invest, 'courses' => $courses,
+            'note' => '人数に入るのは週20時間以上・雇用保険加入・雇い入れから6か月以上の人に限られる。10人以上の上限区分は特例事業者だけ。交付決定の前に買った設備は対象外。'];
+    }
+    $out['disclaimer'] = '目安の計算。要件と金額は労働局の審査で決まる。社会保険料などは含まない。出典: ' . SRC_MW . ' ・ ' . SRC_JOSEI . '（' . CHECKED . ' 確認）';
+    return $out;
+}
+
+// kchingin_mcp.php（AI の窓口）が数字と計算だけを読むときは、ここで止める
+if (defined('KCHINGIN_AS_LIBRARY')) { return; }
+
 // ---------------- ルーティング ----------------
 $path = $_SERVER['PATH_INFO'] ?? '';
 if ($path === '' && !str_ends_with((string)($_SERVER['REQUEST_URI'] ?? ''), '/') && !str_contains((string)($_SERVER['REQUEST_URI'] ?? ''), '?')) {
